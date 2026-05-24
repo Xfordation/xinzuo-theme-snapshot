@@ -161,7 +161,6 @@ class ProductFormComponent extends Component {
    */
   handleSubmit(event) {
     event.preventDefault();
-    console.log(event)
 
     const form = this.querySelector("form");
     const formData = new FormData(form);
@@ -214,19 +213,23 @@ class ProductFormComponent extends Component {
       }
     };
 
-    const refreshCartDrawer = async () => {
-      const res = await fetch("/?sections=cart-drawer,cart-icon-bubble");
-      const sections = await res.json();
-      document.dispatchEvent(
-        new CustomEvent("cart:update", { detail: { data: { sections } } })
-      );
-    };
-
     addMainProduct()
-      .then(addFeeProduct)
-      .then(async () => {
+      .then(async (response) => {
+        // fetch() does NOT reject on HTTP 422 — and /cart/add.js returns 422
+        // for out-of-stock, inventory caps, or an invalid variant. Without this
+        // check the success path below ran on a failed add: the shopper saw the
+        // "Added" animation and the cart drawer auto-opened on nothing.
+        if (!response.ok) {
+          const error = await response.json().catch(() => ({}));
+          throw new Error(error.description || error.message || "This item couldn't be added to your cart.");
+        }
+
+        // The engraving fee is secondary — never let it block a successful knife add.
+        await addFeeProduct().catch((err) => console.error("Engraving fee add failed:", err));
+
         const cart = await fetch("/cart.js").then(r => r.json());
 
+        this.#clearAddToCartError();
         document.dispatchEvent(
           new CartAddEvent({}, variantId, {
             source: "product-form-component",
@@ -236,7 +239,43 @@ class ProductFormComponent extends Component {
           })
         );
       })
-      .catch(err => console.error("Add to cart error:", err));
+      .catch((error) => this.#showAddToCartError(error.message));
+  }
+
+  /**
+   * Surfaces an add-to-cart failure: reverts the optimistic "Added" button
+   * state, announces the error to screen readers, and shows the inline message.
+   * @param {string} message - The error message to display.
+   */
+  #showAddToCartError(message) {
+    const { addToCartTextError, addToCartButtonContainer } = this.refs;
+
+    // Revert the optimistic "Added" animation (fired on click) so the button
+    // returns to its normal state and the shopper can retry.
+    addToCartButtonContainer?.refs.addToCartButton?.classList.remove('atc-added');
+
+    // Assertive live region — screen-reader users had no feedback at all before.
+    this.#setLiveRegionText(message);
+
+    if (!(addToCartTextError instanceof HTMLElement)) return;
+
+    let messageEl = addToCartTextError.querySelector('.product-form-text__error-message');
+    if (!messageEl) {
+      messageEl = document.createElement('span');
+      messageEl.className = 'product-form-text__error-message';
+      addToCartTextError.appendChild(messageEl);
+    }
+    messageEl.textContent = message;
+    addToCartTextError.classList.remove('hidden');
+  }
+
+  /**
+   * Clears a previously shown add-to-cart error.
+   */
+  #clearAddToCartError() {
+    const { addToCartTextError } = this.refs;
+    if (addToCartTextError instanceof HTMLElement) addToCartTextError.classList.add('hidden');
+    this.#clearLiveRegionText();
   }
 
   /**
